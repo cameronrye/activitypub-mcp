@@ -72,6 +72,11 @@ live("actors", () => {
     expect(actor.outbox).toMatch(/^https:/);
   });
 
+  it("reads a handle whose profile lives on another host", async (context) => {
+    const actor = await unlessDown(context, () => client.fetchRemoteActor("jon@vivaldi.net"));
+    expect(actor.id).toContain("https://social.vivaldi.net/");
+  });
+
   it("rejects a malformed handle", async () => {
     await expect(client.fetchRemoteActor("invalid-no-domain")).rejects.toThrow();
   });
@@ -86,15 +91,8 @@ live("actors", () => {
 live("timelines and threads", () => {
   const client = new RemoteActivityPubClient();
 
-  /** The first page that has posts; an ActivityPub outbox starts with only a cursor. */
-  async function firstPosts(handle: string) {
-    const page = await client.fetchActorOutboxPaginated(handle, { limit: 5 });
-    if (page.items.length > 0 || !page.nextCursor) return page;
-    return client.fetchActorOutboxPaginated(handle, { limit: 5, cursor: page.nextCursor });
-  }
-
   async function expectReadableThread(handle: string) {
-    const { items } = await firstPosts(handle);
+    const { items } = await client.fetchActorOutboxPaginated(handle, { limit: 5 });
     const posts = items.map(summarizeOutboxItem);
     expect(posts.length).toBeGreaterThan(0);
     const url = posts.find((post) => post.type !== "Announce")?.url;

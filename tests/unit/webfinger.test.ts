@@ -145,6 +145,19 @@ describe("WebFingerClient", () => {
             ],
           });
         }),
+        // The victim's server only vouches for its own handle.
+        http.get("https://mastodon.social/.well-known/webfinger", () => {
+          return HttpResponse.json({
+            subject: "acct:admin@mastodon.social",
+            links: [
+              {
+                rel: "self",
+                type: "application/activity+json",
+                href: "https://mastodon.social/users/admin",
+              },
+            ],
+          });
+        }),
       );
 
       await expect(client.discoverActor("admin@spoofer.social")).rejects.toThrow(

@@ -8,6 +8,7 @@ import {
   REQUEST_TIMEOUT,
   USER_AGENT,
 } from "../config.js";
+import { getErrorMessage } from "../utils/errors.js";
 import { blocklistHop, pinnedFetch, readJsonWithLimit } from "../utils/fetch-helpers.js";
 import { LRUCache } from "../utils/lru-cache.js";
 import { as2Context, as2Image, as2Iri, lenient } from "../validation/as2.js";
@@ -117,27 +118,7 @@ export class WebFingerClient {
       throw new Error(`No ActivityPub actor URL found for ${normalizedIdentifier}`);
     }
 
-    // Guard against WebFinger spoofing: the actor URL returned by the
-    // queried instance must live on the same origin. Without this check
-    // evil.social could hand back https://mastodon.social/users/admin
-    // and the model would see that profile cached as if it belonged to
-    // evil.social.
-    const [, queriedDomain] = normalizedIdentifier.split("@");
-    if (queriedDomain) {
-      const expectedOrigin = `https://${queriedDomain.toLowerCase()}`;
-      let actorOrigin: string;
-      try {
-        actorOrigin = new URL(actorUrl).origin.toLowerCase();
-      } catch {
-        throw new Error(`WebFinger returned malformed actor URL: ${actorUrl}`);
-      }
-      if (actorOrigin !== expectedOrigin) {
-        throw new Error(
-          `WebFinger spoofing detected: ${normalizedIdentifier} resolved to ${actorOrigin}, ` +
-            `expected ${expectedOrigin}`,
-        );
-      }
-    }
+    await this.verifyActorHost(normalizedIdentifier, actorUrl);
 
     // Fetch the actor
     const actor = await this.fetchActorOrRestFallback(actorUrl, normalizedIdentifier);
@@ -146,6 +127,48 @@ export class WebFingerClient {
     this.actorCache.set(normalizedIdentifier, actor);
 
     return actor;
+  }
+
+  /**
+   * Guard against WebFinger spoofing. Any domain can point a handle at any
+   * profile: evil.social could name https://mastodon.social/users/admin, and the
+   * model would see that profile as admin@evil.social.
+   *
+   * A profile on the handle's own origin is fine. A profile elsewhere is common
+   * too (@jon@vivaldi.net lives on social.vivaldi.net), but only that host can
+   * vouch for it: its own WebFinger must give this exact handle as the account's
+   * name and this exact URL as its profile.
+   */
+  private async verifyActorHost(identifier: string, actorUrl: string): Promise<void> {
+    const [username, domain = ""] = identifier.split("@");
+    let actor: URL;
+    try {
+      actor = new URL(actorUrl);
+    } catch {
+      throw new Error(`WebFinger returned malformed actor URL: ${actorUrl}`);
+    }
+    if (actor.origin === `https://${domain.toLowerCase()}`) return;
+
+    if (actor.protocol === "https:") {
+      let answer: WebFingerResponse;
+      try {
+        answer = await this.performWebFingerLookup(`${username}@${actor.host}`);
+      } catch (error) {
+        throw new Error(
+          `Could not confirm with ${actor.host} that ${identifier} is its account: ` +
+            getErrorMessage(error),
+        );
+      }
+      const isConfirmed =
+        answer.subject.toLowerCase() === `acct:${identifier}`.toLowerCase() &&
+        this.extractActivityPubUrl(answer) === actorUrl;
+      if (isConfirmed) return;
+    }
+
+    throw new Error(
+      `WebFinger spoofing detected: ${identifier} resolved to ${actor.origin}, ` +
+        "which does not confirm that handle",
+    );
   }
 
   /**
