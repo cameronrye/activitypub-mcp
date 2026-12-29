@@ -274,12 +274,14 @@ by hand:
 3. **Open a PR and merge to `main`** (squash). On merge, `auto-release.yml` detects
    the version change, creates and pushes the `vX.Y.Z` tag, then calls `release.yml`
    (npm publish with provenance + GitHub release) and `publish-mcp.yml` (MCP registry)
-   automatically — all in the same run.
-4. **If you ever need to re-run a publish** (e.g. a registry hiccup), run the
-   `Release` or `Publish to MCP Registry` workflow manually via `workflow_dispatch`
-   against the tag.
-5. **The `.mcpb` desktop-extension bundle** is still built and attached to the
-   GitHub release by hand; keep its version in `manifest.json` in sync (CI enforces).
+   automatically — all in the same run. npm publishing uses a trusted publisher, not a
+   token; see [the setup notes](../docs/distribution.md#npm-trusted-publishing).
+4. **If a publish step fails**, use **Re-run failed jobs** on that Auto Release run.
+   npm only trusts runs started by `auto-release.yml`, so running the `Release`
+   workflow by hand cannot publish to npm. `Publish to MCP Registry` can be run on its
+   own.
+5. **The `.mcpb` desktop-extension bundle** is built and attached to the GitHub release
+   automatically; keep its version in `manifest.json` in sync (CI enforces).
 
 ## Project Goals
 

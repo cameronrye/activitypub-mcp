@@ -10,38 +10,34 @@ import { describe, expect, it } from "vitest";
  * bundle was a one-off manual build that the release workflow never produced.
  * This test fails CI if the workflow stops building or attaching it.
  *
- * The bundle is now built with a plain `zip` (a .mcpb IS a zip with manifest.json
- * at root) after injecting the live tool schemas, deliberately NOT `mcpb pack` —
- * `mcpb validate`/`pack` strip the `inputSchema`/`outputSchema` keys Smithery
- * scores. These tests enforce that durable pipeline.
+ * The bundle is built with a plain `zip` (a .mcpb IS a zip with manifest.json at
+ * root) after injecting the live tool list, deliberately NOT with the mcpb CLI,
+ * which would be third-party code in a job that can write to the repo.
  */
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const releaseYml = readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf-8");
 
 describe("release workflow ships the .mcpb bundle", () => {
   it("builds the .mcpb bundle as a plain zip with manifest.json at root", () => {
-    // A .mcpb is a zip; plain zipping preserves the tool inputSchema/outputSchema
-    // that `mcpb pack` would strip.
     expect(releaseYml).toMatch(/zip -r .*-X .*\.mcpb/);
     expect(releaseYml).toMatch(/manifest\.json/);
   });
 
   it("bundles node_modules so the ESM entrypoint runs standalone", () => {
     // The server's runtime deps must ship inside the .mcpb (Claude Desktop
-    // one-click install + Smithery's local run) — zipping only dist would
-    // produce a bundle that fails on missing dependencies.
+    // one-click install) — zipping only dist would produce a bundle that fails
+    // on missing dependencies.
     const zipLine = releaseYml.split("\n").find((l) => /zip -r .*\.mcpb/.test(l));
     expect(zipLine).toBeDefined();
     expect(zipLine).toMatch(/node_modules/);
   });
 
   it("injects the live tool manifest before packaging", () => {
-    // The schemas Smithery scores are captured from the running server, not parsed
-    // from source — see scripts/inject-tools-manifest.js.
+    // The list comes from the running server — see scripts/inject-tools-manifest.js.
     expect(releaseYml).toMatch(/inject-tools-manifest\.js/);
   });
 
-  it("does NOT use mcpb pack/validate (which strips inputSchema/outputSchema)", () => {
+  it("does NOT install or run the mcpb CLI in the release job", () => {
     // Inspect only command lines (ignore explanatory `#` comments that may name
     // the removed tooling to explain why it's gone).
     const commandLines = releaseYml

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **npm releases use trusted publishing** instead of a stored token, and the MCP
+  registry step waits until npm serves the new version.
+- **`.mcpb` manifest** lists each tool's name and description only. The extra
+  schema fields were there for Smithery and made the bundle fail the official
+  `mcpb validate` check.
+
+### Removed
+
+- **Smithery** — its API, accounts, and CLI shut down on 2026-10-31, so the
+  publish job, `smithery.yaml`, and the links to the old listing are gone.
+
 ## [3.3.0] - 2026-12-28
 
 Reading works again on Mastodon 5 servers, and threads, Lemmy, and PeerTube load
