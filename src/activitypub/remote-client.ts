@@ -301,17 +301,7 @@ export class RemoteActivityPubClient {
     }
 
     try {
-      return await this.fetchWithRetry(
-        outboxUrl.toString(),
-        {
-          headers: {
-            Accept:
-              'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
-            "User-Agent": USER_AGENT,
-          },
-        },
-        ActivityPubCollectionSchema,
-      );
+      return await this.fetchOutbox(outboxUrl);
     } catch (error) {
       const page = isAccessDenied(error)
         ? await fetchStatusesFromRest(actor, limit, outboxUrl)
@@ -388,17 +378,9 @@ export class RemoteActivityPubClient {
 
     let collection: ActivityPubCollection;
     try {
-      collection = await this.fetchWithRetry(
-        fetchUrl.toString(),
-        {
-          headers: {
-            Accept:
-              'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
-            "User-Agent": USER_AGENT,
-          },
-        },
-        ActivityPubCollectionSchema,
-      );
+      collection = cursor
+        ? await this.fetchCollection(fetchUrl.toString())
+        : await this.fetchOutbox(fetchUrl);
     } catch (error) {
       const page = isAccessDenied(error) ? await readFromRest() : undefined;
       if (!page) throw error;
@@ -408,17 +390,8 @@ export class RemoteActivityPubClient {
     // Extract items from the collection
     const items = collection.orderedItems || collection.items || [];
 
-    // Determine pagination cursors
-    let nextCursor: string | undefined;
-    if (items.length > 0) {
-      // Items present — use the explicit `next` link only
-      nextCursor = this.extractNextCursor(collection);
-    } else if (!cursor) {
-      // Root collection with no inline items — follow `first` to descend into the data page
-      nextCursor = this.extractFirstPageCursor(collection);
-    }
-    // else: already on a CollectionPage that ran out — hasMore: false
-
+    // An empty page is the end, even if it links to another one.
+    const nextCursor = items.length > 0 ? collection.next : undefined;
     const prevCursor = this.extractPrevCursor(collection);
 
     return {
@@ -434,34 +407,59 @@ export class RemoteActivityPubClient {
     };
   }
 
-  /**
-   * Extract the "next page" cursor from a collection.
-   *
-   * Returns `collection.next` only. Does NOT fall back to `collection.first` —
-   * that's a separate concept (initial descent into the data page), exposed via
-   * extractFirstPageCursor.
-   */
-  private extractNextCursor(collection: ActivityPubCollection): string | undefined {
-    return typeof collection.next === "string" ? collection.next : undefined;
+  private async fetchCollection(url: string): Promise<ActivityPubCollection> {
+    return await this.fetchWithRetry(
+      url,
+      {
+        headers: {
+          Accept:
+            'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
+          "User-Agent": USER_AGENT,
+        },
+      },
+      ActivityPubCollectionSchema,
+    );
   }
 
   /**
-   * Extract the "first page" cursor from a root collection.
-   *
-   * When a root OrderedCollection has no inline items, callers follow this to
-   * descend into the data page. Subsequent pagination uses `next` only.
+   * Fetch an outbox with its newest posts. Many servers, Mastodon included,
+   * answer the outbox URL with only a total and a `first` page, embedded or
+   * linked, so the posts and paging links are taken from that page.
    */
-  private extractFirstPageCursor(collection: ActivityPubCollection): string | undefined {
-    if (typeof collection.first === "string") {
-      return collection.first;
-    }
-    if (typeof collection.first === "object" && collection.first !== null) {
-      const firstObj = collection.first as unknown as Record<string, unknown>;
-      if ("id" in firstObj && typeof firstObj.id === "string") {
-        return firstObj.id;
+  private async fetchOutbox(url: URL): Promise<ActivityPubCollection> {
+    const outbox = await this.fetchCollection(url.toString());
+    const hasPosts = !!(outbox.orderedItems ?? outbox.items)?.length;
+    if (hasPosts || outbox.type.endsWith("Page") || !outbox.first) return outbox;
+
+    // An embedded page may leave out its own id.
+    const embedded =
+      typeof outbox.first === "object"
+        ? ActivityPubCollectionSchema.safeParse({ id: outbox.id, ...outbox.first }).data
+        : undefined;
+    let page = embedded?.orderedItems || embedded?.items ? embedded : undefined;
+    if (!page) {
+      const link = typeof outbox.first === "string" ? outbox.first : outbox.first.id;
+      if (typeof link !== "string" || !URL.canParse(link)) return outbox;
+      const pageUrl = new URL(link);
+      if (pageUrl.origin !== url.origin) {
+        throw new Error(
+          `Invalid first page: origin "${pageUrl.origin}" does not match actor's outbox origin "${url.origin}"`,
+        );
       }
+      // Servers that page this way ignore the filters on the outbox URL itself.
+      for (const name of ["min_id", "max_id", "since_id"]) {
+        const value = url.searchParams.get(name);
+        if (value) pageUrl.searchParams.set(name, value);
+      }
+      page = await this.fetchCollection(pageUrl.toString());
     }
-    return undefined;
+    return {
+      ...outbox,
+      totalItems: outbox.totalItems ?? page.totalItems,
+      orderedItems: page.orderedItems ?? page.items ?? [],
+      next: page.next,
+      prev: page.prev,
+    };
   }
 
   /**
@@ -1162,17 +1160,7 @@ export class RemoteActivityPubClient {
         const url = typeof ref === "string" ? ref : collection.id;
         if (!url || visited.has(url) || !this.mayFetchInThread(url, rootOrigin)) break;
         visited.add(url);
-        collection = await this.fetchWithRetry(
-          url,
-          {
-            headers: {
-              Accept:
-                'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
-              "User-Agent": USER_AGENT,
-            },
-          },
-          ActivityPubCollectionSchema,
-        );
+        collection = await this.fetchCollection(url);
       }
       if (typeof collection.totalItems === "number") totalItems = collection.totalItems;
       const entries = collection.orderedItems ?? collection.items;

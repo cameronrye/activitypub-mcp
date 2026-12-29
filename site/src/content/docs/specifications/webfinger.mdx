@@ -139,6 +139,10 @@ When you ask Claude: "Discover information about @mastodon@mastodon.social"
 
 The server handles various WebFinger error scenarios:
 
+#### Profile on Another Host
+
+A handle's domain can differ from the host that serves the profile: `@jon@vivaldi.net` lives on `social.vivaldi.net`. Because any domain can claim any profile, the server then asks the profile's host. That host's own WebFinger must name the same handle and the same profile URL, or the lookup fails with "WebFinger spoofing detected".
+
 #### Domain Not Found
 
 If the domain doesn't exist or doesn't support WebFinger — returns clear error message about domain availability.

@@ -51,6 +51,14 @@ Changed.
   unless `MCP_THREAD_CROSS_ORIGIN_FETCH` is set) and load replies five at a time.
 - **`discover-actor` and `fetch-timeline` read Lemmy, PeerTube, and Bridgy Fed**
   accounts, which failed for the same reason.
+- **`fetch-timeline` returns posts on the first call** — on Mastodon, Misskey, and
+  others it returned 0 posts and a cursor, because their outbox only links to the
+  page that holds the posts. `minId`, `maxId`, and `sinceId` now reach that page
+  too, and the `remote-timeline` resource includes the posts.
+- **Handles whose profile is on another host work** — for example
+  `@jon@vivaldi.net`, served by social.vivaldi.net. They were always rejected as
+  WebFinger spoofing. They are now accepted only when the profile's own host
+  confirms the same handle and the same profile URL.
 - **`get-instance-info`** reports the real software instead of calling Pixelfed,
   Akkoma, and other Mastodon-compatible servers "mastodon", and works on Lemmy,
   PeerTube, and Pleroma instances.

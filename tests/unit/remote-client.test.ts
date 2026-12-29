@@ -643,53 +643,6 @@ describe("extractNextCursor semantics (M12)", () => {
     expect(result.nextCursor).toBeUndefined();
   });
 
-  it("follows `first` to data page when root has no items and no cursor was supplied", async () => {
-    server.use(
-      http.get("https://m12first.test/.well-known/webfinger", () =>
-        HttpResponse.json({
-          subject: "acct:user@m12first.test",
-          links: [
-            {
-              rel: "self",
-              type: "application/activity+json",
-              href: "https://m12first.test/users/user",
-            },
-          ],
-        }),
-      ),
-      http.get("https://m12first.test/users/user", () =>
-        HttpResponse.json({
-          id: "https://m12first.test/users/user",
-          type: "Person",
-          preferredUsername: "user",
-          inbox: "https://m12first.test/users/user/inbox",
-          outbox: "https://m12first.test/users/user/outbox",
-        }),
-      ),
-      http.get("https://m12first.test/users/user/outbox", ({ request }) => {
-        const url = new URL(request.url);
-        // Only serve the root collection at the bare outbox URL (no page param)
-        if (!url.searchParams.has("page")) {
-          return HttpResponse.json({
-            id: "https://m12first.test/users/user/outbox",
-            type: "OrderedCollection",
-            totalItems: 5,
-            first: "https://m12first.test/users/user/outbox/page-1",
-            // No orderedItems inline
-          });
-        }
-        // Should not be called with page param in this test
-        return new HttpResponse(null, { status: 404 });
-      }),
-    );
-
-    const result = await client.fetchActorOutboxPaginated("user@m12first.test");
-    // The root collection has no inline items but has `first`.
-    // With the fix, nextCursor should be the first-page URL so the caller can descend.
-    expect(result.nextCursor).toBe("https://m12first.test/users/user/outbox/page-1");
-    expect(result.hasMore).toBe(true);
-  });
-
   it("does NOT loop back to `first` once on a CollectionPage with no `next`", async () => {
     server.use(
       http.get("https://m12loop.test/.well-known/webfinger", () =>
