@@ -115,6 +115,10 @@
     "prepublishOnly": "run-s clean validate:version typecheck lint build"
   },
   "overrides": {
-    "esbuild": "^0.28.1"
+    "esbuild": "^0.28.1",
+    "svgo": {
+      "css-select": "^7.0.0",
+      "css-what": "^8.1.0"
+    }
   }
 }
