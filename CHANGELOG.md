@@ -30,9 +30,11 @@ Changed.
   redirects) cover features this server does not use. Still on undici 7.x:
   undici 8 requires Node ≥ 22.19 and this package supports Node ≥ 20.
 - **Transitive runtime dependencies** pulled in by the MCP SDK refreshed to
-  patched versions: `hono` 4.13.14, `@hono/node-server` 2.1.5, `express` 5.3.0,
-  `body-parser` 2.4.0, `fast-uri` 3.1.9, `ip-address` 10.7.5, `qs` 6.17.1, and
-  `proxy-addr` 2.0.8.
+  patched versions: `hono` 4.13.28, `@hono/node-server` 2.1.8, `cross-spawn`
+  7.1.2 (Windows command and argument injection, GHSA-ghv9-86vm-4v8m,
+  GHSA-w3gc-668g-rf8f, GHSA-m6qr-m48x-3xhh), `express` 5.3.0, `body-parser`
+  2.4.0, `fast-uri` 3.1.9, `ip-address` 10.7.5, `qs` 6.17.1, and `proxy-addr`
+  2.0.8.
 
 ### Changed
 
@@ -47,14 +49,16 @@ Changed.
 - **HTTP transport** (SDK 1.30–1.32): batches over 100 messages get 400,
   requests on a deleted session get an immediate 404 instead of hanging, and SSE
   streams send a keep-alive frame every 15 s.
-- **Docs site moved to Astro 7** (`astro` 7.3.8, `@astrojs/mdx` 8.0.3, Vite 8) —
+- **Docs site moved to Astro 7** (`astro` 7.4.12, `@astrojs/mdx` 8.1.2, Vite
+  8.4.4) —
   clears the dev-only Astro, Vite, `sharp`, `devalue`, `svgo`, `postcss`,
-  `smol-toml`, and `js-yaml` advisories. Astro 7.3 keeps the Node ≥ 22.12
-  requirement for site builds, and `compressHTML: true` keeps Astro 6's
+  `smol-toml`, and `js-yaml` advisories. `svgo` still pins vulnerable
+  `css-select`/`css-what` majors, so `overrides` moves it to the patched ones.
+  Astro 7.4 needs Node ≥ 22.23.4 for site builds, and `compressHTML: true` keeps Astro 6's
   whitespace handling so search results don't run words together.
 - **Dropped `rimraf`** — `npm run clean` now uses Node's built-in
   `fs.rmSync`, removing the vulnerable `glob`/`minimatch` chain.
-- **Dev tooling refreshed** — `vitest` 4.1.12, `@biomejs/biome` 2.6.4 (its new
+- **Dev tooling refreshed** — `vitest` 4.1.12, `@biomejs/biome` 2.6.7 (its new
   `noUnsafeOptionalChaining` check flagged 13 test casts, now fixed), and CI
   actions (`actions/checkout` 7.0.1, `actions/deploy-pages` 5.0.1,
   `softprops/action-gh-release` 3.0.3, `github/codeql-action` 4.37.9).
