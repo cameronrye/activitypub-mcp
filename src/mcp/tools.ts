@@ -14,6 +14,7 @@ import { dynamicInstanceDiscovery } from "../discovery/dynamic-instance-discover
 import type { RateLimiter } from "../resilience/rate-limiter.js";
 import { formatRemoteError, getErrorMessage } from "../utils/errors.js";
 import { sanitizeInline, wrapUntrusted } from "../utils/untrusted.js";
+import { as2Iri } from "../validation/as2.js";
 import { ActorIdentifierSchema, DomainSchema, QuerySchema } from "../validation/schemas.js";
 import {
   validateActorIdentifier,
@@ -49,10 +50,21 @@ export function summarizeOutboxItem(item: unknown): {
   type: string;
   content: string;
   cw?: string;
+  url?: string;
+  createdAt?: string;
 } {
   const it = (item ?? {}) as Record<string, unknown>;
   const activityType = typeof it.type === "string" ? it.type : "";
   const obj = it.object;
+
+  // The post's own address, which `get-post-thread` accepts. The activity's id
+  // (`…/statuses/1/activity`) does not lead to the thread.
+  const linkOf = (rec: Record<string, unknown>) => {
+    const isWebUrl = (v: string | undefined) => !!v && /^https?:/i.test(v) && URL.canParse(v);
+    return [as2Iri.parse(rec.url), as2Iri.parse(rec.id)].find(isWebUrl);
+  };
+  const dateOf = (rec: Record<string, unknown>) =>
+    typeof rec.published === "string" ? rec.published : undefined;
 
   // When a Note carries both `summary` (the content warning) and `content`
   // (the sensitive body), surface the CW separately so the renderer can prefix
@@ -72,17 +84,28 @@ export function summarizeOutboxItem(item: unknown): {
     const o = obj as Record<string, unknown>;
     const objType = typeof o.type === "string" ? o.type : "";
     const { content, cw } = splitCw(o);
-    return { type: objType || activityType || "Post", content, cw };
+    return {
+      type: objType || activityType || "Post",
+      content,
+      cw,
+      url: linkOf(o),
+      createdAt: dateOf(o) ?? dateOf(it),
+    };
   }
 
   // Announce (boost) of a remote object referenced by URL.
   if (typeof obj === "string" && obj) {
-    return { type: activityType || "Announce", content: `🔁 ${obj}` };
+    return {
+      type: activityType || "Announce",
+      content: `🔁 ${obj}`,
+      url: linkOf({ id: obj }),
+      createdAt: dateOf(it),
+    };
   }
 
   // Bare object (Note) directly in the collection.
   const { content, cw } = splitCw(it);
-  return { type: activityType || "Post", content, cw };
+  return { type: activityType || "Post", content, cw, url: linkOf(it), createdAt: dateOf(it) };
 }
 
 /**
@@ -334,13 +357,14 @@ function registerFetchTimelineTool(mcpServer: McpServer, rateLimiter: RateLimite
         // shows as "(empty)".
         const postsSection = posts
           .map((post: unknown, index: number) => {
-            const { type, content, cw } = summarizeOutboxItem(post);
+            const { type, content, cw, url } = summarizeOutboxItem(post);
             const wrapped = wrapUntrusted(content, `post by ${validIdentifier}`);
             const cwMarker = cw
               ? `⚠️ CW: ${wrapUntrusted(cw, `content warning by ${validIdentifier}`)}\n   `
               : "";
             const postType = sanitizeInline(type) || "Post";
-            return `${index + 1}. [${postType}] ${cwMarker}${wrapped}`;
+            const link = url ? `\n   🔗 ${sanitizeInline(url)}` : "";
+            return `${index + 1}. [${postType}] ${cwMarker}${wrapped}${link}`;
           })
           .join("\n\n");
 
@@ -362,13 +386,15 @@ ${postsSection}`,
           ],
           structuredContent: {
             posts: posts.map((post: unknown) => {
-              const { type, content, cw } = summarizeOutboxItem(post);
+              const { type, content, cw, url, createdAt } = summarizeOutboxItem(post);
               const p = (post ?? {}) as Record<string, unknown>;
               return {
                 id: typeof p.id === "string" ? p.id : "",
+                url,
                 type,
                 content,
                 contentWarning: cw,
+                createdAt,
               };
             }),
             nextCursor: timeline.hasMore ? timeline.nextCursor : undefined,

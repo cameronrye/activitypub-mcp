@@ -16,7 +16,7 @@
  */
 
 import { detectSoftwareKind } from "../discovery/software-kind.js";
-import { guardedFetch } from "../utils/fetch-helpers.js";
+import { type GuardedResponse, guardedFetch } from "../utils/fetch-helpers.js";
 
 export interface NormalizedHashtag {
   name: string;
@@ -92,10 +92,26 @@ export interface ReadAdapter {
 // Guarded HTTP helpers
 // =============================================================================
 
+/** Turn a non-2xx response into an error that carries the server's own reason. */
+function httpError(res: GuardedResponse<unknown>): Error {
+  const reason = isRecord(res.data) && typeof res.data.error === "string" ? res.data.error : "";
+  return new Error(
+    `HTTP ${res.status} ${res.statusText}${reason ? `: ${reason.slice(0, 200)}` : ""}`,
+  );
+}
+
 async function getJson<T>(url: string): Promise<T> {
   const res = await guardedFetch<T>(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+  if (!res.ok) throw httpError(res);
   return res.data as T;
+}
+
+/** Like getJson for the trends API, which many Mastodon-compatible servers lack. */
+async function getTrends(url: string): Promise<unknown> {
+  const res = await guardedFetch(url);
+  if (res.status === 404) throw new Error("this instance does not offer trends");
+  if (!res.ok) throw httpError(res);
+  return res.data;
 }
 
 async function postJson<T>(url: string, body: unknown): Promise<T> {
@@ -104,7 +120,7 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+  if (!res.ok) throw httpError(res);
   return res.data as T;
 }
 
@@ -191,12 +207,12 @@ function normalizeMastodonHashtags(
 export const mastodonReadAdapter: ReadAdapter = {
   async fetchTrendingHashtags(domain, { limit = 20, offset = 0 }) {
     const url = `https://${domain}/api/v1/trends/tags?limit=${limit}&offset=${offset}`;
-    return { hashtags: normalizeMastodonHashtags(await getJson(url), domain, limit) };
+    return { hashtags: normalizeMastodonHashtags(await getTrends(url), domain, limit) };
   },
 
   async fetchTrendingPosts(domain, { limit = 20, offset = 0 }) {
     const url = `https://${domain}/api/v1/trends/statuses?limit=${limit}&offset=${offset}`;
-    return { posts: normalizeMastodonPosts(await getJson(url), domain, limit) };
+    return { posts: normalizeMastodonPosts(await getTrends(url), domain, limit) };
   },
 
   async fetchPublicTimeline(domain, scope, { limit = 20, maxId, sinceId, minId }) {

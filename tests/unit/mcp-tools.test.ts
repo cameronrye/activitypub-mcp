@@ -773,6 +773,48 @@ describe("MCP Tools", () => {
       expect(text).toContain("the sensitive body");
     });
 
+    it("links each post so the model can open its thread", async () => {
+      (remoteClient.fetchActorOutboxPaginated as Mock).mockResolvedValue({
+        items: [
+          {
+            type: "Create",
+            id: "https://example.social/users/u/statuses/1/activity",
+            published: "2026-12-20T10:00:00Z",
+            object: {
+              type: "Note",
+              id: "https://example.social/users/u/statuses/1",
+              url: "https://example.social/@u/1",
+              content: "hi",
+            },
+          },
+          { type: "Announce", id: "https://example.social/b", object: "https://other.social/n/2" },
+          {
+            type: "Note",
+            id: "https://example.social/n/3",
+            url: "javascript:alert(1)",
+            content: "x",
+          },
+        ],
+        totalItems: 3,
+        collectionId: "https://example.social/users/u/outbox",
+        hasMore: false,
+      });
+
+      const result = (await registeredTools
+        .get("fetch-timeline")
+        ?.handler({ identifier: "u@example.social" })) as {
+        content: { text: string }[];
+        structuredContent: { posts: Array<{ url?: string; createdAt?: string }> };
+      };
+
+      expect(result.content[0].text).toContain("🔗 https://example.social/@u/1");
+      expect(result.structuredContent.posts).toMatchObject([
+        { url: "https://example.social/@u/1", createdAt: "2026-12-20T10:00:00Z" },
+        { url: "https://other.social/n/2" },
+        { url: "https://example.social/n/3" },
+      ]);
+    });
+
     it("unwraps Create/Announce activities so real outbox content renders", async () => {
       // Real Mastodon/Pleroma/Misskey outboxes return ACTIVITIES, not bare Notes:
       // a Create wraps the Note at object.content; an Announce (boost) carries the

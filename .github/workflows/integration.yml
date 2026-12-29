@@ -7,6 +7,9 @@ on:
   workflow_dispatch:
     # Allow manual trigger
 
+permissions:
+  contents: read
+
 jobs:
   integration:
     name: Integration tests on Node ${{ matrix.node-version }}
@@ -37,7 +40,30 @@ jobs:
           RUN_INTEGRATION_TESTS: '1'
           NODE_OPTIONS: --max-old-space-size=4096
 
-      - name: Notify on failure
-        if: failure()
+  # A red scheduled run notifies nobody, and one stretch of failures went unseen
+  # for four months. Keep one issue open while the tests fail; close it when they pass.
+  report:
+    name: Track failures in an issue
+    needs: integration
+    if: always() && github.event_name == 'schedule' && needs.integration.result != 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.integration.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: Live-network integration tests are failing
         run: |
-          echo "::error::Integration tests failed. Likely cause: upstream Fediverse API change or instance outage."
+          issue=$(gh issue list --state open --author app/github-actions --limit 100 \
+            --json number,title --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          if [ "$RESULT" = "success" ]; then
+            [ -z "$issue" ] || gh issue close "$issue" --comment "Passing again: $RUN_URL"
+          elif [ -z "$issue" ]; then
+            gh issue create --title "$TITLE" --body "First failing run: $RUN_URL
+
+          Real users probably hit the same failure. Check what changed on the server before changing the tests. This issue closes itself when the tests pass."
+          fi

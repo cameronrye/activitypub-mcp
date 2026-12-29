@@ -1,5 +1,6 @@
 import { getLogger } from "@logtape/logtape";
 import { z } from "zod";
+import { fetchActorFromRest } from "../activitypub/mastodon-rest.js";
 import {
   CACHE_MAX_SIZE,
   CACHE_TTL,
@@ -9,24 +10,26 @@ import {
 } from "../config.js";
 import { blocklistHop, pinnedFetch, readJsonWithLimit } from "../utils/fetch-helpers.js";
 import { LRUCache } from "../utils/lru-cache.js";
+import { as2Context, as2Image, as2Iri, lenient } from "../validation/as2.js";
 import { ActorIdentifierSchema } from "../validation/schemas.js";
 
 const logger = getLogger(["activitypub-mcp", "webfinger"]);
 
-// WebFinger response schema
+// WebFinger response schema. Only `rel` and `href` are used; the rest is
+// tolerated, because servers send nulls there (Lemmy: `"template": null`).
 const WebFingerResponseSchema = z.object({
   subject: z.string(),
-  aliases: z.array(z.string()).optional(),
+  aliases: lenient(z.array(z.string())),
   // RFC 7033 §4.4.5: property values are string | null.
-  properties: z.record(z.string(), z.union([z.string(), z.null()])).optional(),
+  properties: lenient(z.record(z.string(), z.union([z.string(), z.null()]))),
   links: z.array(
     z.object({
       rel: z.string(),
-      type: z.string().optional(),
-      href: z.string().optional(),
-      template: z.string().optional(),
-      titles: z.record(z.string(), z.string()).optional(),
-      properties: z.record(z.string(), z.union([z.string(), z.null()])).optional(),
+      type: lenient(z.string()),
+      href: lenient(z.string()),
+      template: lenient(z.string()),
+      titles: lenient(z.record(z.string(), z.string())),
+      properties: lenient(z.record(z.string(), z.union([z.string(), z.null()]))),
     }),
   ),
 });
@@ -35,45 +38,38 @@ export type WebFingerResponse = z.infer<typeof WebFingerResponseSchema>;
 
 // ActivityPub actor schema
 const ActivityPubActorSchema = z.object({
-  "@context": z.union([z.string(), z.array(z.union([z.string(), z.object({})]))]).optional(),
+  "@context": as2Context,
   id: z.string(),
   type: z.string(),
-  preferredUsername: z.string().optional(),
-  name: z.string().optional(),
-  summary: z.string().optional(),
-  url: z.string().optional(),
-  icon: z
-    .object({
-      type: z.string(),
-      url: z.string(),
-    })
-    .optional(),
-  image: z
-    .object({
-      type: z.string(),
-      url: z.string(),
-    })
-    .optional(),
+  preferredUsername: lenient(z.string()),
+  name: lenient(z.string()),
+  summary: lenient(z.string()),
+  url: as2Iri,
+  icon: as2Image,
+  image: as2Image,
   inbox: z.string(),
   outbox: z.string(),
-  followers: z.string().optional(),
-  following: z.string().optional(),
-  liked: z.string().optional(),
-  publicKey: z
-    .object({
+  followers: as2Iri,
+  following: as2Iri,
+  liked: as2Iri,
+  publicKey: lenient(
+    z.object({
       id: z.string(),
       owner: z.string(),
       publicKeyPem: z.string(),
-    })
-    .optional(),
-  endpoints: z
-    .object({
-      sharedInbox: z.string().optional(),
-    })
-    .optional(),
+    }),
+  ),
+  endpoints: lenient(
+    z.object({
+      sharedInbox: lenient(z.string()),
+    }),
+  ),
 });
 
 export type ActivityPubActor = z.infer<typeof ActivityPubActorSchema>;
+
+/** The server answered an unsigned actor fetch with 401 or 403. */
+class ActorAccessDeniedError extends Error {}
 
 /**
  * WebFinger client for discovering ActivityPub actors across the fediverse
@@ -144,7 +140,7 @@ export class WebFingerClient {
     }
 
     // Fetch the actor
-    const actor = await this.fetchActor(actorUrl);
+    const actor = await this.fetchActorOrRestFallback(actorUrl, normalizedIdentifier);
 
     // Cache the result (LRU cache handles eviction and TTL)
     this.actorCache.set(normalizedIdentifier, actor);
@@ -231,6 +227,26 @@ export class WebFingerClient {
   }
 
   /**
+   * Fetch the actor document, or build it from the public REST API when the
+   * server only answers signed requests (the default since Mastodon 5).
+   */
+  private async fetchActorOrRestFallback(
+    actorUrl: string,
+    identifier: string,
+  ): Promise<ActivityPubActor> {
+    try {
+      return await this.fetchActor(actorUrl);
+    } catch (error) {
+      if (!(error instanceof ActorAccessDeniedError)) throw error;
+      const [username] = identifier.split("@");
+      const actor = username ? await fetchActorFromRest(actorUrl, username) : undefined;
+      if (!actor) throw error;
+      logger.debug("Built actor from the REST API", { identifier });
+      return actor;
+    }
+  }
+
+  /**
    * Fetch ActivityPub actor from URL
    */
   private async fetchActor(actorUrl: string): Promise<ActivityPubActor> {
@@ -270,6 +286,12 @@ export class WebFingerClient {
 
       clearTimeout(timeoutId);
 
+      if (response.status === 401 || response.status === 403) {
+        throw new ActorAccessDeniedError(
+          `Failed to fetch actor: ${response.status} ${response.statusText} ` +
+            "(this server only answers signed requests, and its public API is closed too)",
+        );
+      }
       if (!response.ok) {
         throw new Error(`Failed to fetch actor: ${response.status} ${response.statusText}`);
       }
