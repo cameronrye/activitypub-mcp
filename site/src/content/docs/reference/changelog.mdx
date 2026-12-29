@@ -9,6 +9,29 @@ order: 2
 
 All notable changes to the ActivityPub MCP Server are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### v3.3.0 - 2026-12-28
+
+**Reading works again on Mastodon 5 servers, and threads, Lemmy, and PeerTube load properly.** Tool names are unchanged. When upgrading, note that `scheduledAt` now requires seconds (`2026-06-01T15:00:00Z`) and that `fetch-timeline` returns posts on the first call instead of only a cursor. See [CHANGELOG.md](https://github.com/cameronrye/activitypub-mcp/blob/main/CHANGELOG.md) for the complete entry.
+
+#### Fixed
+
+- **Mastodon 5 servers** — they refuse unsigned ActivityPub requests by default, which broke profiles and timelines on mastodon.social and many others. Reads now fall back to the instance's public REST API.
+- **`get-post-thread`** — no longer rejects ordinary posts from Mastodon, Misskey, PeerTube, WordPress, and others, and follows Mastodon's reply pages.
+- **`fetch-timeline`** — returns posts on the first call.
+- **Lemmy, PeerTube, and Bridgy Fed profiles** load.
+- **Handles whose profile is on another host**, such as `@jon@vivaldi.net`, work when that host confirms the handle.
+- **`get-instance-info`** — reports the real software, and works on Lemmy, PeerTube, and Pleroma.
+- **Instance errors** include the server's own reason.
+
+#### Added
+
+- **`fetch-timeline` links each post**, so it can be passed to `get-post-thread`.
+
+#### Security
+
+- **Bounded input size** — tool arguments are capped at 1000 elements, and HTTP request bodies at 1 MiB.
+- **Dependency updates** — `undici`, the MCP SDK, `zod`, `logtape`, and their dependencies move to versions with no known advisories.
+
 ### v3.2.1 - 2026-06-22
 
 **Dependency maintenance and security patch.** No source or API changes — tool names, schemas, and responses are identical to 3.2.0. See [CHANGELOG.md](https://github.com/cameronrye/activitypub-mcp/blob/main/CHANGELOG.md) for the complete entry.
