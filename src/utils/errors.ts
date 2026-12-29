@@ -13,6 +13,22 @@ interface ErrorSuggestion {
 }
 
 const ERROR_SUGGESTIONS: ErrorSuggestion[] = [
+  // These three describe a specific situation, so they come before the generic
+  // status-code patterns below.
+  {
+    pattern: /signed requests/i,
+    suggestion:
+      "This server does not allow anonymous access to profiles or posts. Try `search` on a large instance such as mastodon.social, which may have a copy.",
+  },
+  {
+    pattern: /authenticated user|authorization required/i,
+    suggestion:
+      "This instance only shows this to logged-in users. Try `get-trending-posts`, or a different instance.",
+  },
+  {
+    pattern: /does not offer trends/i,
+    suggestion: "Try `get-public-timeline` for this instance, or trends from another one.",
+  },
   {
     pattern: /ENOTFOUND|getaddrinfo|DNS/i,
     suggestion: "Check that the domain exists and is spelled correctly.",
@@ -90,7 +106,7 @@ const ERROR_SUGGESTIONS: ErrorSuggestion[] = [
     suggestion: "SSL certificate error. The server may have an invalid certificate.",
   },
   {
-    pattern: /parse|json|syntax/i,
+    pattern: /parse|json|syntax|unexpected response/i,
     suggestion:
       "Received invalid data from server. The instance may not be ActivityPub compatible.",
   },

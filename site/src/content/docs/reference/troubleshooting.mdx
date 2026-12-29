@@ -104,6 +104,20 @@ order: 1
 1. **Use accounts with public timelines**
 1. **Check instance privacy policies**
 
+### Servers That Refuse Anonymous Access
+
+#### Symptoms:
+
+- Error: "this server only answers signed requests"
+- Error: "HTTP 422: This method requires an authenticated user"
+
+#### Solutions:
+
+Mastodon 5 refuses unsigned ActivityPub requests by default. Profiles, timelines, and threads are then read from the instance's public REST API automatically, so no setup is needed. These errors mean the instance requires a login for that API too.
+
+1. **Public timeline refused:** use `get-trending-posts`, which most of these instances still allow
+1. **Profile or posts refused:** use `search` on a large instance such as `mastodon.social`, which may have a copy
+
 ## Configuration Issues
 
 ### Invalid Configuration

@@ -14,12 +14,15 @@ import {
   THREAD_MAX_REPLIES,
   USER_AGENT,
 } from "../config.js";
+import { getInstanceSoftware } from "../discovery/nodeinfo.js";
 import { type ActivityPubActor, webfingerClient } from "../discovery/webfinger.js";
 import { getErrorMessage } from "../utils/errors.js";
 import { blocklistHop, pinnedFetch, readJsonWithLimit } from "../utils/fetch-helpers.js";
 import { LRUCache } from "../utils/lru-cache.js";
 import { isRetryableStatus, parseRetryAfter } from "../utils/retry.js";
+import { as2CollectionRef, as2Context, as2Iri, lenient } from "../validation/as2.js";
 import { DomainSchema } from "../validation/schemas.js";
+import { fetchStatusesFromRest, fetchThreadFromRest, isRestCursor } from "./mastodon-rest.js";
 import {
   type NormalizedHashtag,
   type NormalizedPost,
@@ -28,6 +31,11 @@ import {
 } from "./read-adapter.js";
 
 const logger = getLogger(["activitypub-mcp", "remote-client"]);
+
+/** Reply-collection pages to read per post, so a looping `next` can't run on. */
+const MAX_REPLY_PAGES = 5;
+/** Replies to fetch at once. */
+const REPLY_CONCURRENCY = 5;
 
 // Minimal Mastodon-compatible REST status shape: we only need the canonical
 // ActivityPub identifier (`uri`) and the web `url` to resolve a thread.
@@ -40,17 +48,17 @@ const StatusUriSchema = z
 
 // ActivityPub Collection schema
 const ActivityPubCollectionSchema = z.object({
-  "@context": z.union([z.string(), z.array(z.union([z.string(), z.object({})]))]).optional(),
+  "@context": as2Context,
   id: z.string(),
   type: z.enum(["Collection", "OrderedCollection", "CollectionPage", "OrderedCollectionPage"]),
-  totalItems: z.number().optional(),
-  first: z.union([z.string(), z.object({})]).optional(),
-  last: z.union([z.string(), z.object({})]).optional(),
-  next: z.string().optional(),
-  prev: z.string().optional(),
-  items: z.array(z.any()).optional(),
-  orderedItems: z.array(z.any()).optional(),
-  partOf: z.string().optional(),
+  totalItems: lenient(z.number()),
+  first: as2CollectionRef,
+  last: as2CollectionRef,
+  next: as2Iri,
+  prev: as2Iri,
+  items: lenient(z.array(z.any())),
+  orderedItems: lenient(z.array(z.any())),
+  partOf: as2Iri,
 });
 
 export type ActivityPubCollection = z.infer<typeof ActivityPubCollectionSchema>;
@@ -85,43 +93,44 @@ export interface PaginatedCollection<T = unknown> {
 
 // ActivityPub Object schema (for posts/notes)
 const ActivityPubObjectSchema = z.object({
-  "@context": z.union([z.string(), z.array(z.string())]).optional(),
+  "@context": as2Context,
   id: z.string(),
   type: z.string(),
-  attributedTo: z.string().optional(),
-  content: z.string().optional(),
-  summary: z.string().optional(),
-  published: z.string().optional(),
-  updated: z.string().optional(),
-  url: z.string().optional(),
+  attributedTo: as2Iri,
+  content: lenient(z.string()),
+  summary: lenient(z.string()),
+  published: lenient(z.string()),
+  updated: lenient(z.string()),
+  url: as2Iri,
   // AS2 addressing: `to`/`cc` may be a single IRI string or an array of them
-  // (e.g. `"to": "https://www.w3.org/ns/activitystreams#Public"`). Accept both so
-  // spec-conformant non-Mastodon objects don't fail validation and abort the fetch.
-  to: z.union([z.string(), z.array(z.string())]).optional(),
-  cc: z.union([z.string(), z.array(z.string())]).optional(),
-  inReplyTo: z.string().optional(),
-  replies: z.union([z.string(), z.object({})]).optional(),
-  likes: z.union([z.string(), z.object({})]).optional(),
-  shares: z.union([z.string(), z.object({})]).optional(),
-  tag: z
-    .array(
+  // (e.g. `"to": "https://www.w3.org/ns/activitystreams#Public"`).
+  to: lenient(z.union([z.string(), z.array(z.string())])),
+  cc: lenient(z.union([z.string(), z.array(z.string())])),
+  inReplyTo: as2Iri,
+  replies: as2CollectionRef,
+  likes: as2CollectionRef,
+  shares: as2CollectionRef,
+  tag: lenient(
+    z.array(
       z.object({
         type: z.string(),
-        name: z.string().optional(),
-        href: z.string().optional(),
+        name: lenient(z.string()),
+        href: lenient(z.string()),
       }),
-    )
-    .optional(),
-  attachment: z
-    .array(
+    ),
+  ),
+  // A Link attachment (Mastodon's link previews) has `href` where media has `url`.
+  attachment: lenient(
+    z.array(
       z.object({
         type: z.string(),
-        mediaType: z.string().optional(),
-        url: z.string(),
-        name: z.string().optional(),
+        mediaType: lenient(z.string()),
+        url: as2Iri,
+        href: lenient(z.string()),
+        name: lenient(z.string()),
       }),
-    )
-    .optional(),
+    ),
+  ),
 });
 
 export type ActivityPubObject = z.infer<typeof ActivityPubObjectSchema>;
@@ -129,27 +138,27 @@ export type ActivityPubObject = z.infer<typeof ActivityPubObjectSchema>;
 // Instance information schema
 const InstanceInfoSchema = z.object({
   domain: z.string(),
-  software: z.string().optional(),
-  version: z.string().optional(),
-  description: z.string().optional(),
-  languages: z.array(z.string()).optional(),
-  registrations: z.boolean().optional(),
-  approval_required: z.boolean().optional(),
-  invites_enabled: z.boolean().optional(),
-  contact_account: z
-    .object({
+  software: lenient(z.string()),
+  version: lenient(z.string()),
+  description: lenient(z.string()),
+  languages: lenient(z.array(z.string())),
+  registrations: lenient(z.boolean()),
+  approval_required: lenient(z.boolean()),
+  invites_enabled: lenient(z.boolean()),
+  contact_account: lenient(
+    z.object({
       id: z.string(),
       username: z.string(),
-      display_name: z.string().optional(),
-    })
-    .optional(),
-  stats: z
-    .object({
-      user_count: z.number().optional(),
-      status_count: z.number().optional(),
-      domain_count: z.number().optional(),
-    })
-    .optional(),
+      display_name: lenient(z.string()),
+    }),
+  ),
+  stats: lenient(
+    z.object({
+      user_count: lenient(z.number()),
+      status_count: lenient(z.number()),
+      domain_count: lenient(z.number()),
+    }),
+  ),
 });
 
 export type InstanceInfo = z.infer<typeof InstanceInfoSchema>;
@@ -192,6 +201,21 @@ class RetryableHttpError extends Error {
     super(message);
     this.name = "RetryableHttpError";
   }
+}
+
+/** A 2xx response whose body isn't what the endpoint should return. */
+class InvalidResponseError extends Error {
+  constructor(issues: z.core.$ZodIssue[]) {
+    const [issue] = issues;
+    const field = issue?.path.join(".") || "(root)";
+    super(`Unexpected response format: ${field}: ${issue?.message ?? "invalid"}`);
+    this.name = "InvalidResponseError";
+  }
+}
+
+/** The server refused an anonymous request, so the public REST API is worth a try. */
+function isAccessDenied(error: unknown): boolean {
+  return error instanceof NonRetryableHttpError && (error.status === 401 || error.status === 403);
 }
 
 export class RemoteActivityPubClient {
@@ -276,17 +300,25 @@ export class RemoteActivityPubClient {
       outboxUrl.searchParams.set("limit", limit.toString());
     }
 
-    return await this.fetchWithRetry(
-      outboxUrl.toString(),
-      {
-        headers: {
-          Accept:
-            'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
-          "User-Agent": USER_AGENT,
+    try {
+      return await this.fetchWithRetry(
+        outboxUrl.toString(),
+        {
+          headers: {
+            Accept:
+              'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
+            "User-Agent": USER_AGENT,
+          },
         },
-      },
-      ActivityPubCollectionSchema,
-    );
+        ActivityPubCollectionSchema,
+      );
+    } catch (error) {
+      const page = isAccessDenied(error)
+        ? await fetchStatusesFromRest(actor, limit, outboxUrl)
+        : undefined;
+      if (!page) throw error;
+      return { id: actor.outbox, type: "OrderedCollection", orderedItems: page.items };
+    }
   }
 
   /**
@@ -343,17 +375,35 @@ export class RemoteActivityPubClient {
       options,
     });
 
-    const collection = await this.fetchWithRetry(
-      fetchUrl.toString(),
-      {
-        headers: {
-          Accept:
-            'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
-          "User-Agent": USER_AGENT,
+    const readFromRest = async (): Promise<PaginatedCollection | undefined> => {
+      const page = await fetchStatusesFromRest(actor, limit, fetchUrl);
+      return page && { ...page, hasMore: !!page.nextCursor, collectionId: actor.outbox };
+    };
+
+    if (isRestCursor(fetchUrl)) {
+      const page = await readFromRest();
+      if (page) return page;
+      throw new Error(`Could not fetch the next page of posts for ${identifier}`);
+    }
+
+    let collection: ActivityPubCollection;
+    try {
+      collection = await this.fetchWithRetry(
+        fetchUrl.toString(),
+        {
+          headers: {
+            Accept:
+              'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
+            "User-Agent": USER_AGENT,
+          },
         },
-      },
-      ActivityPubCollectionSchema,
-    );
+        ActivityPubCollectionSchema,
+      );
+    } catch (error) {
+      const page = isAccessDenied(error) ? await readFromRest() : undefined;
+      if (!page) throw error;
+      return page;
+    }
 
     // Extract items from the collection
     const items = collection.orderedItems || collection.items || [];
@@ -536,6 +586,10 @@ export class RemoteActivityPubClient {
       `https://${validDomain}/nodeinfo/2.0`, // NodeInfo
     ];
 
+    // NodeInfo names the actual software. The Mastodon-compatible endpoint can't:
+    // Pixelfed, Akkoma, GoToSocial and others all answer it.
+    const nodeInfo = getInstanceSoftware(validDomain);
+
     // Fetch from all endpoints in parallel
     const results = await Promise.allSettled(
       endpoints.map((endpoint) =>
@@ -568,6 +622,8 @@ export class RemoteActivityPubClient {
 
         // Transform different API responses to our schema
         const instanceInfo = this.transformInstanceInfo(domain, data, endpoint);
+        const detected = (await nodeInfo).software?.name;
+        if (detected) instanceInfo.software = detected;
         const validatedInfo = InstanceInfoSchema.parse(instanceInfo);
 
         // Cache the result (LRU cache handles eviction and TTL)
@@ -575,6 +631,19 @@ export class RemoteActivityPubClient {
 
         return validatedInfo;
       }
+    }
+
+    // Servers with neither API (Lemmy, PeerTube, WordPress, …) still publish NodeInfo.
+    const { software, openRegistrations } = await nodeInfo;
+    if (software) {
+      const info: InstanceInfo = {
+        domain,
+        software: software.name,
+        version: software.version,
+        registrations: openRegistrations ?? undefined,
+      };
+      this.instanceCache.set(validDomain, info);
+      return info;
     }
 
     throw new Error(`Failed to fetch instance information for ${domain}`);
@@ -688,7 +757,9 @@ export class RemoteActivityPubClient {
     schema: z.ZodSchema<T>,
   ): Promise<T> {
     const data = await readJsonWithLimit<unknown>(response, MAX_RESPONSE_SIZE);
-    const validated = schema.parse(data);
+    const parsed = schema.safeParse(data);
+    if (!parsed.success) throw new InvalidResponseError(parsed.error.issues);
+    const validated = parsed.data;
 
     // Cache response with ETag if present
     const etag = response.headers.get("ETag");
@@ -803,9 +874,11 @@ export class RemoteActivityPubClient {
           return await this.processResponse(response, url, schema);
         });
       } catch (error) {
-        // A definitively non-retryable HTTP status (404/401/403/410, …) fails
-        // fast — retrying it only wastes the budget.
-        if (error instanceof NonRetryableHttpError) throw error;
+        // A definitively non-retryable HTTP status (404/401/403/410, …) or a body
+        // of the wrong shape fails fast — asking again returns the same thing.
+        if (error instanceof NonRetryableHttpError || error instanceof InvalidResponseError) {
+          throw error;
+        }
 
         lastError = error instanceof Error ? error : new Error(String(error));
 
@@ -1006,156 +1079,181 @@ export class RemoteActivityPubClient {
     const rootOrigin = new URL(postUrl).origin;
 
     // Fetch the main post
-    const post = await this.fetchObject(postUrl);
+    let post: ActivityPubObject;
+    try {
+      post = await this.fetchObject(postUrl);
+    } catch (error) {
+      const thread = isAccessDenied(error)
+        ? await fetchThreadFromRest(postUrl, effectiveDepth, effectiveMaxReplies)
+        : undefined;
+      if (!thread) throw error;
+      return thread;
+    }
 
-    // Fetch ancestors (in-reply-to chain)
-    const ancestors: ActivityPubObject[] = [];
-    let currentInReplyTo = post.inReplyTo;
-    let ancestorDepth = 0;
+    const [ancestors, { replies, totalReplies }] = await Promise.all([
+      this.fetchAncestors(post, rootOrigin),
+      this.fetchReplies(post, rootOrigin, effectiveDepth, effectiveMaxReplies),
+    ]);
+    return { post, ancestors, replies, totalReplies };
+  }
+
+  /**
+   * Whether a URL found in remote data may be fetched while reading a thread.
+   *
+   * The root post is attacker-controlled, so its `inReplyTo` chain, its replies
+   * collection, and that collection's pages can all point at ANY host. With
+   * THREAD_CROSS_ORIGIN_FETCH off (the default) only the root post's own origin
+   * is contacted — otherwise reading a thread would beacon to an attacker-chosen
+   * host and act as a fetch-amplification primitive.
+   */
+  private mayFetchInThread(url: string, rootOrigin: string): boolean {
+    try {
+      return new URL(url).origin === rootOrigin || THREAD_CROSS_ORIGIN_FETCH;
+    } catch {
+      return false; // unparseable
+    }
+  }
+
+  /** Walk the `inReplyTo` chain, oldest post first. */
+  private async fetchAncestors(
+    post: ActivityPubObject,
+    rootOrigin: string,
+  ): Promise<ActivityPubObject[]> {
     const maxAncestors = 10;
-
-    while (currentInReplyTo && ancestorDepth < maxAncestors) {
-      // Apply the same cross-origin gate the replies branch uses. The root post
-      // is attacker-controlled, so its inReplyTo chain can point at ANY host;
-      // without this, with THREAD_CROSS_ORIGIN_FETCH off (the default), the
-      // ancestor walk still fired up to maxAncestors attacker-directed
-      // cross-origin fetches per call — defeating the documented privacy control
-      // and turning one thread read into a fetch-amplification primitive.
-      let ancestorOrigin = "";
+    const ancestors: ActivityPubObject[] = [];
+    let parentUrl = post.inReplyTo;
+    while (
+      parentUrl &&
+      ancestors.length < maxAncestors &&
+      this.mayFetchInThread(parentUrl, rootOrigin)
+    ) {
       try {
-        ancestorOrigin = new URL(currentInReplyTo).origin;
+        const ancestor = await this.fetchObject(parentUrl);
+        ancestors.unshift(ancestor);
+        parentUrl = ancestor.inReplyTo;
       } catch {
-        break; // unparseable URL — stop walking
-      }
-      if (ancestorOrigin !== rootOrigin && !THREAD_CROSS_ORIGIN_FETCH) {
-        break; // stop at the first off-origin ancestor instead of fetching it
-      }
-      try {
-        const ancestor = await this.fetchObject(currentInReplyTo);
-        ancestors.unshift(ancestor); // Add to beginning to maintain chronological order
-        currentInReplyTo = ancestor.inReplyTo;
-        ancestorDepth++;
-      } catch {
-        // Stop if we can't fetch an ancestor
-        break;
+        break; // Stop if we can't fetch an ancestor
       }
     }
+    return ancestors;
+  }
 
-    // Fetch replies if available
-    const replies: ActivityPubObject[] = [];
-    let totalReplies = 0;
+  /**
+   * List the entries of a replies collection. They can sit on the collection
+   * itself or on its `first` page and the pages after it: Mastodon inlines a
+   * first page with the author's own replies and keeps the rest behind `next`.
+   */
+  private async listReplies(
+    repliesRef: NonNullable<ActivityPubObject["replies"]>,
+    rootOrigin: string,
+    maxReplies: number,
+  ): Promise<{ items: unknown[]; totalItems: number }> {
+    const items = new Map<string, unknown>();
+    const visited = new Set<string>();
+    let totalItems = 0;
+    let ref: unknown = repliesRef;
 
-    if (post.replies) {
-      try {
-        const repliesUrl =
-          typeof post.replies === "string" ? post.replies : (post.replies as { id?: string }).id;
-
-        // The replies-collection URL comes from the attacker-controlled root post
-        // and can point at any host. Apply the same cross-origin gate as the
-        // ancestor walk and the reply items: with THREAD_CROSS_ORIGIN_FETCH off
-        // (the default), do NOT fetch an off-origin collection — otherwise reading
-        // any thread leaks a beacon to an attacker-chosen host and provides a
-        // fetch-amplification primitive.
-        let repliesSameOrigin = false;
-        if (repliesUrl) {
-          try {
-            repliesSameOrigin = new URL(repliesUrl).origin === rootOrigin;
-          } catch {
-            repliesSameOrigin = false; // unparseable — treat as off-origin
-          }
-        }
-
-        if (repliesUrl && (repliesSameOrigin || THREAD_CROSS_ORIGIN_FETCH)) {
-          const repliesCollection = await this.fetchWithRetry(
-            repliesUrl,
-            {
-              headers: {
-                Accept:
-                  'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
-                "User-Agent": USER_AGENT,
-              },
+    for (let page = 0; ref && page < MAX_REPLY_PAGES && items.size < maxReplies; page++) {
+      let collection = ref as Partial<ActivityPubCollection>;
+      const isEmbedded =
+        typeof ref === "object" &&
+        (collection.first || collection.next || collection.items || collection.orderedItems);
+      if (!isEmbedded) {
+        const url = typeof ref === "string" ? ref : collection.id;
+        if (!url || visited.has(url) || !this.mayFetchInThread(url, rootOrigin)) break;
+        visited.add(url);
+        collection = await this.fetchWithRetry(
+          url,
+          {
+            headers: {
+              Accept:
+                'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
+              "User-Agent": USER_AGENT,
             },
-            ActivityPubCollectionSchema,
-          );
+          },
+          ActivityPubCollectionSchema,
+        );
+      }
+      if (typeof collection.totalItems === "number") totalItems = collection.totalItems;
+      const entries = collection.orderedItems ?? collection.items;
+      for (const item of Array.isArray(entries) ? entries : []) {
+        const url = typeof item === "string" ? item : (item as { id?: unknown } | null)?.id;
+        if (typeof url === "string" && !items.has(url)) items.set(url, item);
+      }
+      // A page may repeat the collection's `first`, so only `next` leads on from it.
+      const isPage = collection.type?.endsWith("Page");
+      ref = isPage ? collection.next : (collection.first ?? collection.next);
+    }
+    return { items: [...items.values()].slice(0, maxReplies), totalItems };
+  }
 
-          totalReplies = repliesCollection.totalItems || 0;
-          const items = repliesCollection.orderedItems || repliesCollection.items || [];
+  /** Resolve one entry of a replies collection, or undefined if it can't be read. */
+  private async resolveReply(
+    item: unknown,
+    rootOrigin: string,
+  ): Promise<ActivityPubObject | undefined> {
+    const url = typeof item === "string" ? item : (item as { id: string }).id;
+    if (!URL.canParse(url)) return undefined;
+    if (!this.mayFetchInThread(url, rootOrigin)) {
+      // Return a stub instead of fetching cross-origin content
+      return {
+        id: url,
+        type: "Note",
+        crossOrigin: true,
+        fetched: false,
+      } as unknown as ActivityPubObject;
+    }
+    if (typeof item !== "string") return ActivityPubObjectSchema.safeParse(item).data;
+    try {
+      return await this.fetchObject(url);
+    } catch {
+      return undefined; // Skip replies we can't fetch
+    }
+  }
 
-          // Fetch reply objects (they might be URLs), applying origin gate and reply cap
-          for (const item of items) {
-            if (replies.length >= effectiveMaxReplies) break;
+  /** Fetch a post's replies and, while `depth` allows, the replies to those. */
+  private async fetchReplies(
+    post: ActivityPubObject,
+    rootOrigin: string,
+    depth: number,
+    maxReplies: number,
+  ): Promise<{ replies: ActivityPubObject[]; totalReplies: number }> {
+    if (!post.replies) return { replies: [], totalReplies: 0 };
 
-            const itemUrl = typeof item === "string" ? item : (item as ActivityPubObject)?.id;
-            if (!itemUrl) continue;
+    let listed: { items: unknown[]; totalItems: number };
+    try {
+      listed = await this.listReplies(post.replies, rootOrigin, maxReplies);
+    } catch (error) {
+      logger.warn("Failed to fetch replies", { url: post.id, error: getErrorMessage(error) });
+      return { replies: [], totalReplies: 0 };
+    }
 
-            let sameOrigin = false;
-            try {
-              sameOrigin = new URL(itemUrl).origin === rootOrigin;
-            } catch {
-              continue; // skip unparseable URLs
-            }
+    const replies: ActivityPubObject[] = [];
+    for (let i = 0; i < listed.items.length; i += REPLY_CONCURRENCY) {
+      const batch = listed.items.slice(i, i + REPLY_CONCURRENCY);
+      const resolved = await Promise.all(batch.map((item) => this.resolveReply(item, rootOrigin)));
+      replies.push(...resolved.filter((reply) => reply !== undefined));
+    }
 
-            if (!sameOrigin && !THREAD_CROSS_ORIGIN_FETCH) {
-              // Return a stub instead of fetching cross-origin content
-              replies.push({
-                id: itemUrl,
-                type: "Note",
-                crossOrigin: true,
-                fetched: false,
-              } as unknown as ActivityPubObject);
-              continue;
-            }
-
-            try {
-              if (typeof item === "string") {
-                const reply = await this.fetchObject(itemUrl);
-                replies.push(reply);
-              } else if (item && typeof item === "object") {
-                replies.push(item as ActivityPubObject);
-              }
-            } catch {
-              // Skip replies we can't fetch
-            }
-          }
-
-          // Recursively fetch nested replies if depth > 1
-          if (effectiveDepth > 1) {
-            for (const reply of replies.slice()) {
-              if (reply.replies && replies.length < effectiveMaxReplies) {
-                // Apply origin gate before recursing into nested replies
-                let replyOrigin = "";
-                try {
-                  replyOrigin = new URL(reply.id).origin;
-                } catch {
-                  continue;
-                }
-                if (replyOrigin !== rootOrigin && !THREAD_CROSS_ORIGIN_FETCH) {
-                  continue;
-                }
-                try {
-                  const nestedThread = await this.fetchPostThread(reply.id, {
-                    depth: effectiveDepth - 1,
-                    maxReplies: Math.min(10, effectiveMaxReplies - replies.length),
-                  });
-                  replies.push(...nestedThread.replies);
-                } catch {
-                  // Skip nested threads we can't fetch
-                }
-              }
-            }
-          }
+    if (depth > 1) {
+      const parents = replies.filter((r) => r.replies && this.mayFetchInThread(r.id, rootOrigin));
+      for (let i = 0; i < parents.length && replies.length < maxReplies; i += REPLY_CONCURRENCY) {
+        const budget = Math.min(10, maxReplies - replies.length);
+        const nested = await Promise.all(
+          parents
+            .slice(i, i + REPLY_CONCURRENCY)
+            .map((parent) => this.fetchReplies(parent, rootOrigin, depth - 1, budget)),
+        );
+        const known = new Set(replies.map((reply) => reply.id));
+        for (const reply of nested.flatMap((n) => n.replies)) {
+          if (!known.has(reply.id)) replies.push(reply);
+          known.add(reply.id);
         }
-      } catch (error) {
-        logger.warn("Failed to fetch replies", { url: postUrl, error: getErrorMessage(error) });
       }
     }
 
-    return {
-      post,
-      replies: replies.slice(0, effectiveMaxReplies),
-      ancestors,
-      totalReplies,
-    };
+    const kept = replies.slice(0, maxReplies);
+    return { replies: kept, totalReplies: Math.max(listed.totalItems, kept.length) };
   }
 
   /**

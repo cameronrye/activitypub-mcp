@@ -190,4 +190,12 @@ export const handlers = [
     await new Promise((resolve) => setTimeout(resolve, 15000));
     return HttpResponse.json(mockWebFingerResponse);
   }),
+
+  // Software detection runs for every instance read. Without this it would make a
+  // real request and wait for the timeout.
+  http.get("https://*/.well-known/nodeinfo", () => new HttpResponse(null, { status: 404 })),
+
+  // Anything on a reserved .test host that a test didn't define is a 404, not a
+  // real network request that hangs until the timeout.
+  http.all("https://*.test/*", () => new HttpResponse(null, { status: 404 })),
 ];

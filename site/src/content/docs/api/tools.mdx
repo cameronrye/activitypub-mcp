@@ -105,7 +105,11 @@ Fetch recent posts from any actor's timeline in the fediverse.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `identifier` | string | Yes | Actor identifier (e.g., user@example.social) |
-| `limit` | number | No | Number of posts to fetch (default: 20, max: 50) |
+| `limit` | number | No | Number of posts to fetch (default: 20, max: 50). Some servers use their own page size |
+| `cursor` | string | No | Cursor from the previous response, to fetch the next page |
+| `minId` | string | No | Return posts newer than this post ID |
+| `maxId` | string | No | Return posts older than this post ID |
+| `sinceId` | string | No | Return posts more recent than this post ID |
 
 #### Examples
 
@@ -121,11 +125,8 @@ fetch-timeline admin@fosstodon.org --limit 10
 
 Returns timeline data including:
 
-- Array of recent posts/activities
-- Post content and metadata
-- Author information
-- Engagement metrics (likes, boosts, replies)
-- Media attachments
+- Recent posts, each with its type, content, content warning, date, and URL (pass the URL to `get-post-thread`)
+- A cursor for the next page, when there is one. On many servers the first response holds only the total and a cursor; fetch that cursor to get the posts
 
 </div>
 

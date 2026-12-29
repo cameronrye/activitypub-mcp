@@ -36,6 +36,35 @@ Changed.
   2.4.0, `fast-uri` 3.1.9, `ip-address` 10.7.5, `qs` 6.17.1, and `proxy-addr`
   2.0.8.
 
+### Fixed
+
+- **Mastodon 5 servers are readable again** — Mastodon 5 answers unsigned actor
+  requests with 401 by default, which broke `discover-actor`, `fetch-timeline`,
+  and the `remote-*` resources on mastodon.social and many others. When a server
+  refuses an unsigned ActivityPub request, profiles, timelines, and threads now
+  come from its public REST API. Servers that close that API too still can't be
+  read, and the error says so.
+- **`get-post-thread` works on real posts** — it rejected ordinary posts from
+  Mastodon, Misskey, PeerTube, WordPress, BookWyrm, and others over a `null` or a
+  list in an optional field, and would not have found replies on Mastodon, which
+  keeps them on linked pages. Threads now follow those pages (same origin only
+  unless `MCP_THREAD_CROSS_ORIGIN_FETCH` is set) and load replies five at a time.
+- **`discover-actor` and `fetch-timeline` read Lemmy, PeerTube, and Bridgy Fed**
+  accounts, which failed for the same reason.
+- **`get-instance-info`** reports the real software instead of calling Pixelfed,
+  Akkoma, and other Mastodon-compatible servers "mastodon", and works on Lemmy,
+  PeerTube, and Pleroma instances.
+- **Instance errors include the server's reason** — for example "This method
+  requires an authenticated user" instead of a bare `HTTP 422` — with a matching
+  suggestion. A missing trends API is reported as such, not as a wrong username.
+- **Unreadable responses are not retried** — the same request was sent three
+  times, adding about four seconds before the error.
+
+### Added
+
+- **`fetch-timeline` links each post** (`🔗` in the text, `url` and `createdAt` in
+  the structured output), so a post can be passed to `get-post-thread`.
+
 ### Changed
 
 - **`scheduledAt` now requires seconds** (`post-status`,
