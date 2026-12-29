@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Dependency security sweep plus two opt-in SDK hardening limits. Tool names and
-the read-only tool schemas are unchanged; the behavior changes are listed under
-Changed.
+## [3.3.0] - 2026-12-28
+
+Reading works again on Mastodon 5 servers, and threads, Lemmy, and PeerTube load
+properly. Also clears every known dependency advisory and adds two input-size
+limits. Tool names are unchanged. Two things to check when upgrading:
+`scheduledAt` now requires seconds, and `fetch-timeline` returns posts on the
+first call instead of only a cursor.
 
 ### Security
 
