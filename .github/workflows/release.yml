@@ -1,5 +1,9 @@
 name: Release
 
+# npm trusts one workflow filename: the one that STARTED the run. That is
+# auto-release.yml, so the npm step only works when auto-release.yml calls this
+# file. The tag and manual triggers below start the run as release.yml, which
+# needs its own trusted publisher on npmjs.com first (docs/distribution.md §0).
 on:
   push:
     tags:
@@ -63,7 +67,7 @@ jobs:
 
     - name: Verify .mcpb tools manifest injects exactly 18 default tools
       # Catch a tool-registration regression here too, before the release job
-      # builds the bundle Smithery ingests.
+      # builds the bundle.
       run: |
         cp manifest.json "${RUNNER_TEMP:-/tmp}/manifest-release-check.json"
         node scripts/inject-tools-manifest.js "${RUNNER_TEMP:-/tmp}/manifest-release-check.json" dist/mcp-main.js
@@ -79,7 +83,8 @@ jobs:
     name: Publish to npm
     needs: test
     runs-on: ubuntu-latest
-    # id-token: write must be set on the publishing job too for provenance.
+    # id-token: write is how npm authenticates this job (trusted publishing, no
+    # stored token) and how provenance is signed.
     permissions:
       contents: read
       id-token: write
@@ -93,14 +98,16 @@ jobs:
     - name: Setup Node.js
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: '20.x'
-        cache: 'npm'
+        # Trusted publishing needs npm >= 11.5.1; Node 20 and 22 bundle npm 10.
+        node-version: '24.x'
+        # No shared cache: another workflow run could have written to it.
+        package-manager-cache: false
         registry-url: 'https://registry.npmjs.org'
 
     - name: Install dependencies
-      # --ignore-scripts: this job holds NPM_TOKEN and only needs tsc + biome
+      # --ignore-scripts: this job can publish to npm and only needs tsc + biome
       # (neither runs install scripts), so we don't execute lifecycle scripts from
-      # the full dev dependency tree in the token-bearing publish/release jobs.
+      # the full dev dependency tree here.
       run: npm ci --ignore-scripts
 
     - name: Build project (clean first)
@@ -108,8 +115,6 @@ jobs:
 
     - name: Publish to npm with provenance
       run: npm publish --provenance --access public
-      env:
-        NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   create-release:
     name: Create GitHub Release
@@ -136,9 +141,9 @@ jobs:
         cache: 'npm'
 
     - name: Install dependencies
-      # --ignore-scripts: this job holds NPM_TOKEN and only needs tsc + biome
+      # --ignore-scripts: this job can write to the repo and only needs tsc + biome
       # (neither runs install scripts), so we don't execute lifecycle scripts from
-      # the full dev dependency tree in the token-bearing publish/release jobs.
+      # the full dev dependency tree here.
       run: npm ci --ignore-scripts
 
     - name: Build project (clean first)
@@ -176,26 +181,21 @@ jobs:
       # (ESM entrypoint needs its own package.json + prod node_modules) per the
       # steps in docs/distribution.md §3.
       #
-      # We do NOT use `mcpb pack` here: `mcpb validate`/`pack` reject the
-      # `inputSchema`/`outputSchema` keys Smithery scores and strip them from the
-      # bundle. A .mcpb IS a zip with manifest.json at root, so a plain `zip`
-      # preserves the rich schemas. We pin nothing supply-chain-risky: no global
-      # mcpb install (the `node -e` JSON gate replaces `mcpb validate`), and the
-      # inject script + npm ci run with --ignore-scripts.
+      # A .mcpb IS a zip with manifest.json at root, so a plain `zip` builds it
+      # without installing the third-party mcpb CLI in a job that can write to the
+      # repo. The `node -e` gate below checks the tools instead.
       run: |
         stage="$(mktemp -d)"
         cp manifest.json package.json package-lock.json "$stage"/
         cp -R dist "$stage"/dist
         ( cd "$stage" && npm ci --omit=dev --ignore-scripts )
-        # Capture live tool schemas (inputSchema + outputSchema) from the built
-        # server and write them into the staged manifest.json.
+        # List the built server's own tools in the staged manifest.json.
         node scripts/inject-tools-manifest.js "$stage/manifest.json" "$stage/dist/mcp-main.js"
-        # JSON sanity + tools-present gate (replaces mcpb validate, which rejects
-        # inputSchema). Fails loudly if the tools array is missing/short.
+        # Fails loudly if the tools array is missing/short.
         node -e "const m=require('$stage/manifest.json'); if(!Array.isArray(m.tools)||m.tools.length<18) throw new Error('manifest tools missing/short: '+(m.tools?.length))"
         # Bundle the prod node_modules too — the ESM entrypoint needs its deps at
-        # runtime (Claude Desktop one-click install + Smithery's local run), so the
-        # zip MUST include node_modules, not just dist.
+        # runtime (Claude Desktop one-click install), so the zip MUST include
+        # node_modules, not just dist.
         ( cd "$stage" && zip -r -q -X "$OLDPWD/activitypub-mcp-${{ steps.get_version.outputs.VERSION }}.mcpb" manifest.json package.json node_modules dist -x '*.map' )
 
     - name: Create Release

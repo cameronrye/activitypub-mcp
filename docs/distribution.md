@@ -53,7 +53,38 @@ Steps 2 and 3 run **automatically**: merging the version bump from step 1 to
 `main` triggers [`auto-release.yml`](../.github/workflows/auto-release.yml),
 which tags `vX.Y.Z` and calls `release.yml` (npm publish) and
 [`publish-mcp.yml`](../.github/workflows/publish-mcp.yml) (registry) inline as
-reusable workflows in a single run — zero manual steps.
+reusable workflows in a single run. The registry job waits for npm to serve the
+new version first, because npm processes an upload for a few minutes.
+
+### npm trusted publishing
+
+No npm token is stored. npm accepts the publish because the package lists this
+repo's workflow as a **trusted publisher**. The setting must exist before a
+release can publish:
+
+```bash
+npm login     # a maintainer account with two-factor authentication
+npm trust github activitypub-mcp \
+  --repo cameronrye/activitypub-mcp --file auto-release.yml --allow-publish
+```
+
+The same form is on npmjs.com under the package's Settings → Trusted publishing.
+Things that are easy to get wrong ([npm's docs](https://docs.npmjs.com/trusted-publishers)):
+
+- **Add it within 2 days before the first release that uses it.** A new trusted
+  publisher expires if nothing has been published through it in that time. After
+  the first successful publish it stays valid.
+- **The workflow is `auto-release.yml`, not `release.yml`.** npm checks the
+  workflow that started the run, not the one that contains `npm publish`.
+- **Allow `npm publish`** (`--allow-publish`). Otherwise the workflow may only
+  stage a version for manual approval.
+- **npm does not check the setting when you save it.** A mistake shows up as
+  `ENEEDAUTH` or `E404` in the "Publish to npm" job. Delete the entry, add a
+  correct one, then use **Re-run failed jobs** on the same Auto Release run.
+
+After the first release has published this way, set the package's Settings →
+Publishing access to "Require two-factor authentication and disallow tokens",
+and delete the old `NPM_TOKEN` repo secret and its token on npmjs.com.
 
 ---
 
@@ -114,7 +145,6 @@ gh workflow run publish-mcp.yml
 | **mcp.so** | Aggregator directory; ecosystem pattern is to sync from the registry (its own sync policy is **unverified**) | After registry publish, check for the listing; use mcp.so's submit page if absent | low |
 | **modelcontextprotocol/servers** | The README **no longer keeps a community list** — it now points readers to the MCP Registry | Nothing extra: the registry publish **is** this listing now. Do **not** open a community-list PR | none |
 | **Glama** | Auto-indexes public GitHub MCP repos; likely already indexed | **Claim** it (below) + tighten tool descriptions | low |
-| **Smithery** | No npm/registry import path for stdio servers | Lowest priority — see below | high |
 
 ### Glama — claim and optimize (best effort-to-reach ratio)
 
@@ -160,53 +190,6 @@ earned by the tool/parameter descriptions we already control, not by hosting.
 > own image). It remains as a generic self-host image — `docker build -t
 > activitypub-mcp . && docker run --rm -i activitypub-mcp` runs the stdio server
 > for anyone wiring it into their own container stack.
-
-### Smithery — live and auto-published
-
-Listed as [`rye/activitypub-mcp`](https://smithery.ai/server/rye/activitypub-mcp).
-Smithery ingests the same self-contained `.mcpb` bundle built in §3 (it carries
-the rich `inputSchema`/`outputSchema` that drive the capability score), published
-with the CLI: `smithery mcp publish <bundle>.mcpb -n rye/activitypub-mcp`.
-
-This is now **automated** as part of every release. After a version bump merges,
-[`auto-release.yml`](../.github/workflows/auto-release.yml) creates the GitHub
-release (with the `.mcpb` asset), then runs
-[`publish-smithery.yml`](../.github/workflows/publish-smithery.yml) — which
-downloads that asset and publishes it to Smithery.
-
-**One-time setup — add the `SMITHERY_API_KEY` repo secret.** Smithery is the only
-channel without an OIDC / trusted-publishing path (npm and the MCP registry both
-publish keyless via OIDC), so its CLI authenticates with a bearer token read from
-`$SMITHERY_API_KEY`. Mint a **scoped, TTL-limited service token** (not the raw
-account key) and store it:
-
-```bash
-# 1. Get a key from https://smithery.ai/account/api-keys
-#    (or mint a narrower service token: `smithery auth token`).
-# 2. Add it as a GitHub Actions secret:
-gh secret set SMITHERY_API_KEY --repo cameronrye/activitypub-mcp
-```
-
-Until the secret is set, the `publish-smithery` job logs a notice and no-ops
-(forks and secret-less runs stay green). To publish a past version on its own
-after setting the key, run the workflow manually:
-
-```bash
-gh workflow run publish-smithery.yml -f version=3.2.1
-```
-
-To do it entirely by hand instead (e.g. before the secret is in place):
-
-```bash
-gh release download v3.2.1 --pattern '*.mcpb' --dir /tmp
-SMITHERY_API_KEY=<key> npx -y @smithery/cli@4.11.1 \
-  mcp publish /tmp/activitypub-mcp-3.2.1.mcpb -n rye/activitypub-mcp
-```
-
-> Supply-chain note: the publish job runs the third-party `@smithery/cli` while
-> holding the token, so the CLI version is **pinned** and the job holds **only**
-> `SMITHERY_API_KEY` (no `NPM_TOKEN`, no write/`id-token` grants). A scoped
-> service token bounds the blast radius further.
 
 ---
 
@@ -257,7 +240,6 @@ adding a second `packages[]` entry to `server.json` with `"registryType": "mcpb"
 4. ⏳ Tighten tool/parameter descriptions — the biggest remaining Glama-score
    lever and a win for every client.
 5. ⏳ Confirm PulseMCP / mcp.so picked up the registry entry (≤ ~1 week).
-6. Smithery last, only if there's demand (the `.mcpb` makes it lower-effort now).
 
 ---
 
@@ -275,8 +257,8 @@ adding a second `packages[]` entry to `server.json` with `"registryType": "mcpb"
   fallback.
 - **OIDC namespace:** verify the Actions OIDC subject maps to
   `io.github.cameronrye/*` before relying on `login github-oidc`.
-- **Unverified sync:** mcp.so's auto-sync from the registry and whether Smithery
-  imports from it are both unconfirmed — treat those as manual.
+- **Unverified sync:** mcp.so's auto-sync from the registry is unconfirmed —
+  treat it as manual.
 - **`$schema` pin:** `server.json` pins the dated `2025-12-11` schema URL;
   maintainers have discussed dropping dated URLs. Re-validate at publish time
   (`mcp-publisher validate`).

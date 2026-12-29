@@ -21,10 +21,15 @@ jobs:
   publish:
     name: Publish server.json
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Wait until npm serves this version
+      # npm processes an upload for a few minutes before it can be downloaded.
+      run: node scripts/wait-for-npm-version.js
 
     - name: Install mcp-publisher
       # Pinned to a specific release and checksum-verified before execution. This

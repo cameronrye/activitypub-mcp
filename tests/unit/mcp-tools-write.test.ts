@@ -1394,9 +1394,8 @@ describe("MCP Write Tools", () => {
     });
 
     it("describes the deprecated accountIds decoy param (param coverage)", () => {
-      // Smithery scores parameter-description coverage; the accountIds decoy is
-      // the sole param that was missing a .describe(). Its JSON-Schema must now
-      // surface a description keyword.
+      // Every other parameter has a description; the decoy needs one too, so a
+      // client is told not to send it.
       const tool = registeredTools.get("get-relationship");
       const inputSchemaShape =
         (tool?.config as { inputSchema: Record<string, import("zod").ZodTypeAny> } | undefined)

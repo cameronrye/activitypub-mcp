@@ -176,14 +176,14 @@ jobs:
     needs: check-version
     if: needs.check-version.outputs.should_release == 'true'
     # Only what release.yml actually uses: contents:write for the GitHub release,
-    # id-token:write for npm provenance. (No packages:write / pull-requests:read.)
+    # id-token:write for npm trusted publishing. npmjs.com trusts THIS filename,
+    # auto-release.yml, because it checks the workflow that started the run.
     permissions:
       contents: write
       id-token: write
     uses: ./.github/workflows/release.yml
     with:
       version: ${{ needs.check-version.outputs.version }}
-    secrets: inherit
 
   # Publish server.json to the MCP registry once npm is live.
   publish-mcp:
@@ -194,23 +194,5 @@ jobs:
       contents: read
       id-token: write
     uses: ./.github/workflows/publish-mcp.yml
-    # No `secrets: inherit`: this job authenticates via OIDC (id-token) only and
-    # references no named secret, so it must not receive NPM_TOKEN/other secrets —
-    # that keeps them out of the blast radius of the downloaded mcp-publisher.
-
-  # Refresh the Smithery listing from the same .mcpb the release attached. Runs
-  # in parallel with publish-mcp (both only need the release). Smithery has no
-  # OIDC path, so this is the one publish that takes a stored secret — passed
-  # EXPLICITLY (not `secrets: inherit`) so only SMITHERY_API_KEY, and nothing
-  # like NPM_TOKEN, reaches the third-party CLI. No-ops if the secret is unset.
-  publish-smithery:
-    name: Publish to Smithery
-    needs: [check-version, release]
-    if: needs.check-version.outputs.should_release == 'true'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/publish-smithery.yml
-    with:
-      version: ${{ needs.check-version.outputs.version }}
-    secrets:
-      SMITHERY_API_KEY: ${{ secrets.SMITHERY_API_KEY }}
+    # No `secrets: inherit`: this job authenticates via OIDC (id-token) only, so
+    # no repo secret is within reach of the downloaded mcp-publisher.

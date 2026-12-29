@@ -3,23 +3,16 @@
 /**
  * Inject the live tool manifest into a .mcpb manifest.json.
  *
- * Why query the running server instead of parsing TypeScript: this captures the
- * EXACT JSON Schema the MCP SDK emits for each tool — including `outputSchema`,
- * which only exists after the SDK serializes the registered Zod shapes. There is
- * no source-parsing drift, and new schemas are picked up automatically.
- *
- * Why this replaces `mcpb pack`: `mcpb validate`/`pack` reject `inputSchema`/
- * `outputSchema`/`annotations` as unrecognized keys and emit only
- * `{name, description}` per tool, so the rich schemas Smithery scores would be
- * stripped from the shipped bundle. The release workflow zips the bundle plainly
- * instead (a .mcpb IS a zip with manifest.json at root).
+ * Why query the running server instead of parsing TypeScript: the list is what
+ * the server really registers, so it cannot drift from the source.
  *
  * What it does:
  *   1. Spawns the built server over stdio with writes DISABLED, so only the
  *      default (read/always-on) tools register.
  *   2. Sends initialize + tools/list and collects each tool.
  *   3. Filters to the default tools (excludes the destructive write mutators),
- *      strips `annotations`, keeps name/title/description/inputSchema/outputSchema.
+ *      keeps name and description — the only tool fields the manifest format
+ *      allows (`mcpb validate` rejects any other key).
  *   4. Writes the array into the target manifest.json's `tools` field.
  *   5. Fails loudly (exit 1) on no server response within the timeout, and if the
  *      final tool count is not exactly EXPECTED_TOOL_COUNT — a registration
@@ -33,7 +26,7 @@ import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const TIMEOUT_MS = 10000;
-// The default tools Smithery scores: 9 read tools + 9 always-on (account
+// The default tools: 9 read tools + 9 always-on (account
 // management + authenticated reads). The 19 write-gated mutators are excluded.
 const EXPECTED_TOOL_COUNT = 18;
 
@@ -127,13 +120,7 @@ function handleTools(allTools, manifestPath, child, timer, markSettled) {
   // drop it; filtering by `destructiveHint !== true` keeps exactly the 18 defaults.
   const tools = allTools
     .filter((tool) => tool.annotations?.destructiveHint !== true)
-    .map((tool) => ({
-      name: tool.name,
-      title: tool.title,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      outputSchema: tool.outputSchema,
-    }));
+    .map((tool) => ({ name: tool.name, description: tool.description }));
 
   if (tools.length !== EXPECTED_TOOL_COUNT) {
     fail(
@@ -148,7 +135,7 @@ function handleTools(allTools, manifestPath, child, timer, markSettled) {
 
   console.log(`inject-tools-manifest: wrote ${tools.length} tools into ${manifestPath}`);
   for (const tool of tools) {
-    console.log(`  - ${tool.name}${tool.outputSchema ? " (outputSchema ✓)" : ""}`);
+    console.log(`  - ${tool.name}`);
   }
   process.exit(0);
 }
